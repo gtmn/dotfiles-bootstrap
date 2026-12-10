@@ -40,34 +40,57 @@ abort() {
     exit 1
 }
 
-# Single keypress y/n from the terminal; $2 = return value on enter (empty: enter is ignored)
+# One look for every question: indented, the keys shown; once answered it shrinks to "  ❓ <question> › <answer>".
+# Colors, the emoji and cursor moves only in a terminal (not when piped, TERM=dumb or NO_COLOR is set); plain: the
+# same text, and the answer goes on its own line.
+FANCY=0
+[[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]] && FANCY=1
+
+# The one line a prompt becomes once answered; $3 = 1 when the cursor already is on a fresh line (after Enter)
+answered_line() { # <question> <answer> [fresh]
+    {
+        if ((FANCY)); then printf '\r\033[2K'; elif [[ ${3:-} != 1 ]]; then printf '\n'; fi
+        if ((FANCY)); then
+            printf '  ❓ %s \033[2m›\033[0m \033[1m%s\033[0m\n' "$1" "$2"
+        else
+            printf '  %s › %s\n' "$1" "$2"
+        fi
+    } > /dev/tty 2> /dev/null || :
+}
+
+# Single keypress y/n from the terminal; Enter does nothing, any other key asks again
 confirm() {
-    local prompt="$1" enter_return=$2 reply
+    local question="$*" prompt reply
 
     # No terminal: never guess an answer - stop with an error
-    { : < /dev/tty; } 2> /dev/null || abort "Can't ask without a terminal: $prompt"
+    { : < /dev/tty; } 2> /dev/null || abort "Can't ask without a terminal: $question"
 
+    if ((FANCY)); then
+        prompt=$'  ❓ \033[1m'"$question"$'\033[0m   \033[2my yes · n no\033[0m '
+    else
+        prompt="  $question   y yes · n no "
+    fi
     while true; do
         printf '%s' "$prompt" > /dev/tty
         IFS= read -rn1 reply < /dev/tty
-        [[ -n $reply ]] && printf '\n' > /dev/tty
         case "$reply" in
-            Y | y) return 0 ;;
-            N | n) return 1 ;;
-            '') [[ -n $enter_return ]] && return "$enter_return" ;;
+            Y | y) answered_line "$question" yes; return 0 ;;
+            N | n) answered_line "$question" no; return 1 ;;
+            '') ((FANCY)) && printf '\033[A\r\033[2K' > /dev/tty ;; # Enter: nothing happens, ask again
+            *) if ((FANCY)); then printf '\r\033[2K' > /dev/tty; else printf '\n' > /dev/tty; fi ;;
         esac
     done
 }
 
-confirm_yes() {
-    confirm "$* [Y/n]? " 0
-}
-
 ask_for_value() { # <question> <default>
-    local input
+    local input prompt="  $1"
 
-    IFS= read -erp "$1 ($2): " input < /dev/tty
-    echo "${input:-$2}"
+    ((FANCY)) && prompt="  ❓ $1"
+    IFS= read -erp "$prompt ($2): " input < /dev/tty
+    input=${input:-$2}
+    ((FANCY)) && printf '\033[A' > /dev/tty
+    answered_line "$1" "$input" 1
+    echo "$input"
 }
 
 # Trust GitHub's SSH host keys as published via its HTTPS API (instead of trusting the first connection)
@@ -98,7 +121,7 @@ github_auth_works() {
 # ====================================================================================================
 
 if ! command -v brew &> /dev/null && [[ ! -x /opt/homebrew/bin/brew ]]; then
-    confirm_yes "Install Homebrew?" &&
+    confirm "Install Homebrew?" &&
         /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 else
     echo "Homebrew is already installed..."
@@ -138,9 +161,9 @@ until github_auth_works; do
     echo "Add this public key to GitHub (Settings -> SSH and GPG keys):"
     cat "$SSH_KEY_FILE.pub"
     echo "Title: $(cut -d' ' -f3- "$SSH_KEY_FILE.pub")  (Mac & month: tells this key apart from older ones)"
-    confirm_yes "Copy it to the clipboard?" && pbcopy < "$SSH_KEY_FILE.pub"
-    confirm_yes "Open GitHub's 'new SSH key' page?" && open "https://github.com/settings/ssh/new"
-    confirm "Added the key - test the connection again [y/n]? " || abort "Add the SSH key, then re-run this script."
+    confirm "Copy it to the clipboard?" && pbcopy < "$SSH_KEY_FILE.pub"
+    confirm "Open GitHub's 'new SSH key' page?" && open "https://github.com/settings/ssh/new"
+    confirm "Added the key - test the connection again?" || abort "Add the SSH key, then re-run this script."
 done
 echo "SSH connection to GitHub works"
 
@@ -149,9 +172,9 @@ echo "SSH connection to GitHub works"
 # ====================================================================================================
 
 if [[ -d "$DOTFILES_DIR/.git" ]]; then
-    confirm_yes "Pull latest dotfiles in ${DOTFILES_DIR/#$HOME/$TILDE}?" && git -C "$DOTFILES_DIR" pull
+    confirm "Pull latest dotfiles in ${DOTFILES_DIR/#$HOME/$TILDE}?" && git -C "$DOTFILES_DIR" pull
 else
-    confirm_yes "Clone dotfiles to ${DOTFILES_DIR/#$HOME/$TILDE}?" &&
+    confirm "Clone dotfiles to ${DOTFILES_DIR/#$HOME/$TILDE}?" &&
         mkdir -p "$(dirname "$DOTFILES_DIR")" &&
         git clone "$DOTFILES_REPO_URL" "$DOTFILES_DIR"
 fi
@@ -174,10 +197,10 @@ case "$setup" in
         echo "Cloned to ${DOTFILES_DIR/#$HOME/$TILDE} - no setup script found (${SETUP_CANDIDATES[*]}): run its setup yourself"
         ;;
     dots/dots)
-        confirm_yes "Run the dotfiles setup (dots setup)?" && "$DOTFILES_DIR/dots/dots" setup
+        confirm "Run the dotfiles setup (dots setup)?" && "$DOTFILES_DIR/dots/dots" setup
         ;;
     *)
-        if confirm_yes "Run the dotfiles setup ($setup)?"; then
+        if confirm "Run the dotfiles setup ($setup)?"; then
             if [[ -x "$DOTFILES_DIR/$setup" ]]; then
                 (cd "$DOTFILES_DIR" && "./$setup")
             else

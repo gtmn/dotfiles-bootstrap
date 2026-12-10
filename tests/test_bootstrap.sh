@@ -20,8 +20,8 @@ make_stubs() { # <dir> <ssh output>
 }
 
 run_boot() { # <home> <stub dir> <extra env> [pattern=>answer ...]
-    local home=$1 stubs=$2 env=$3; shift 3
-    local script="set timeout 30; log_user 0; spawn env HOME=$home PATH=$stubs:$PATH SSH_AUTH_SOCK=/nonexistent $env bash $BOOT\n"
+    local home=$1 stubs=$2 env="NO_COLOR=1 $3"; shift 3
+    local script="set timeout 30; log_user 0; log_file -a -noappend $S/out.log; spawn env HOME=$home PATH=$stubs:$PATH SSH_AUTH_SOCK=/nonexistent $env bash $BOOT\n"
     local pair
     for pair in "$@"; do
         script+="expect {${pair%%=>*}} { send -- {${pair#*=>}} } timeout { puts \"TIMEOUT waiting for: ${pair%%=>*}\"; exit 2 }\n"
@@ -105,6 +105,38 @@ run_boot "$H3" "$S/stubs-ok" "DOTFILES_REPO_URL=$bare" \
 rc=$?
 check "exits cleanly, says there's no setup script" test "$rc" -eq 0
 check "cloned" test -f "$H3/Developer/dotfiles/README.md"
+
+echo; echo "### Prompts: one look (plain), Enter does nothing, y answers, one answered line, the default"
+H4="$S/home4"; mkdir -p "$H4"
+run_boot "$H4" "$S/stubs-denied" "" \
+    "Label for this Mac (=>\r" "Enter passphrase=>\r" "Enter same passphrase=>\r" \
+    "Copy it to the clipboard?   y yes · n no =>\r" "Copy it to the clipboard?   y yes · n no =>y" \
+    "Open GitHub=>n" "test the connection again=>n"
+rc=$?
+check "stops with an error after the last 'no'" test "$rc" -eq 1
+check "question: indented, keys after it, no [Y/n] or [y/n]?" grep -q '^  Copy it to the clipboard?   y yes · n no ' "$S/out.log"
+check "no [Y/n] / [y/n] suffix anywhere" bash -c "! grep -qE '\[[Yy]/[Nn]\]' '$S/out.log'"
+check "Enter alone does nothing: the question is asked again" test "$(grep -c 'Copy it to the clipboard?   y yes' "$S/out.log")" -eq 2
+check "y answers in one line: '  <question> › yes'" grep -q '^  Copy it to the clipboard? › yes' "$S/out.log"
+check "n answers '› no'" grep -q '^  Open GitHub.s .new SSH key. page? › no' "$S/out.log"
+check "ask_for_value: '  <question> (<default>): ' and Enter takes the default" grep -qE '^  Label for this Mac \(shown in the SSH key comment\) \(.+\): ' "$S/out.log"
+check "ask_for_value leaves '  <question> › <default>'" grep -qE '^  Label for this Mac \(shown in the SSH key comment\) › .+' "$S/out.log"
+check "plain: no emoji, no escape sequences" bash -c "! grep -qP '❓|\x1b' '$S/out.log' 2> /dev/null && ! LC_ALL=C grep -q \$'\033' '$S/out.log'"
+
+echo; echo "### Prompts in a terminal: emoji, cursor moves"
+mkdir -p "$S/home5"
+run_boot "$S/home5" "$S/stubs-denied" "NO_COLOR= TERM=xterm" \
+    "Label for this Mac (=>x\r" "Enter passphrase=>\r" "Enter same passphrase=>\r" \
+    "Copy it to the clipboard?=>y" "Open GitHub=>n" "test the connection again=>n"
+check "terminal: question with ❓" grep -q '❓' "$S/out.log"
+check "terminal: answered line overwrites the prompt" bash -c "LC_ALL=C grep -q \$'\r\033\[2K' '$S/out.log'"
+
+echo; echo "### No terminal: confirm stops, never guesses"
+H6="$S/home6"; mkdir -p "$H6"
+nottyrun() { python3 -I -c 'import subprocess,sys;sys.exit(subprocess.call(sys.argv[1:],stdin=subprocess.DEVNULL,start_new_session=True))' "$@"; }
+out=$(nottyrun env HOME="$H" PATH="$S/stubs-denied:$PATH" SSH_AUTH_SOCK=/nonexistent bash "$BOOT" 2>&1); rc=$?
+check "no terminal: exits 1 with an error" test "$rc" -eq 1
+check "no terminal: says it can't ask, names the question" grep -q "Can't ask without a terminal: Copy it to the clipboard?" <<< "$out"
 
 echo; echo "### Result: $pass passed, $fail failed"
 if ((fail == 0)); then
